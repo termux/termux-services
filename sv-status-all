@@ -1,0 +1,33 @@
+#!/bin/sh
+
+show_help(){
+    printf 'Usage:
+    sv-status-all
+
+    Display the status of all services in $SVDIR.
+'
+}
+
+if [ -u "$SVDIR" ]; then
+    >&2 echo "Error: SVDIR not set"
+    exit 1
+fi
+
+if [ ! -d "$SVDIR" ]; then
+    >&2 echo "Error: $SVDIR does not exist or is not a directory"
+    exit 1
+fi
+
+for service in "$SVDIR"/*; do
+    [ -d "$service" ] || continue
+    name=$(basename "$service")
+
+    if [ -f "$service/down" ]; then
+        enabled="DISABLED"
+    else
+        enabled="ENABLED "
+    fi
+
+    status=$(sv status "$name" 2>/dev/null || echo "unknown")
+    printf "%-20s | %-8s | %s\n" "$name" "$enabled" "$status"
+done
