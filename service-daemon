@@ -1,11 +1,47 @@
 #!/data/data/com.termux/files/usr/bin/sh
 
 set -e
-start(){
-    mkdir -p $PIDDIR
-    start-stop-daemon -S -b -m -p $PIDFILE -x $DAEMON -d $PREFIX -- $DAEMON_OPTS
+
+# With termux-exec's system linker mode, /proc/PID/exe names the linker
+# and argv contains the path to runsvdir twice. Match whole arguments.
+is_manager() {
+    case "$1" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ -O "/proc/$1" ] || return 1
+    printf '%s\0' "$DAEMON" "$SVDIR" | cmp -s - "/proc/$1/cmdline" ||
+        printf '%s\0' "$DAEMON" "$DAEMON" "$SVDIR" | cmp -s - "/proc/$1/cmdline"
 }
+
+pidfile_matches() {
+    [ -r "$PIDFILE" ] && IFS= read -r pid < "$PIDFILE" && is_manager "$pid"
+}
+
+find_manager() {
+    pidfile_matches && return 0
+    # Recover if the PID file was lost or overwritten by another login.
+    for pid in $(pgrep -u "$(id -u)" -f "^$DAEMON "); do
+        if is_manager "$pid"; then
+            printf '%s\n' "$pid" > "$PIDFILE"
+            return 0
+        fi
+    done
+    return 1
+}
+
+start() {
+    find_manager && return 0
+    # Release the lock in the child, but keep it here until the background
+    # process has written its PID file and executed runsvdir.
+    start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON" -d "$PREFIX" -- "$SVDIR" 9>&-
+    for i in $(seq 1 60); do
+        pidfile_matches && return 0
+        sleep 0.05
+    done
+    echo "Timed out waiting for runsvdir" >&2
+    return 1
+}
+
 stop(){
+    find_manager || return 0
     start-stop-daemon -K -s 1 -o -p $PIDFILE
     tail -f --pid=`cat $PIDFILE` /dev/null
     for f in $SVDIR/*/supervise $SVDIR/*/log/supervise;do
@@ -19,7 +55,16 @@ PIDDIR=$PREFIX/var/run
 PIDFILE=$PIDDIR/$NAME.pid
 #This is the command to be run, give the full pathname
 DAEMON=$PREFIX/bin/runsvdir
-DAEMON_OPTS="$SVDIR"
+SVDIR=${SVDIR:-"$PREFIX/var/service"}
+
+# A root login must not take over the app's PID file and service directory.
+if [ ! -O "$PREFIX" ]; then
+    echo "Run $NAME as the owner of $PREFIX" >&2
+    exit 1
+fi
+mkdir -p "$PIDDIR"
+exec 9>"$PIDFILE.lock"
+flock -w 10 9
 
 case "$1" in
     start)
